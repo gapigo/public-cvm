@@ -1,0 +1,30 @@
+# CVM Ultra Robusto - Dependências
+# Sistema completo para download e processamento de todas as bases CVM
+
+# Core dependencies
+requests>=2.25.0
+pandas>=1.3.0
+numpy>=1.20.0
+pyyaml>=5.4.0
+
+# Database
+sqlite3
+
+# Data processing
+openpyxl>=3.0.0
+xlrd>=2.0.0
+
+# Visualization
+matplotlib>=3.3.0
+seaborn>=0.11.0
+plotly>=5.0.0
+
+# Utilities
+tqdm>=4.60.0
+python-dateutil>=2.8.0
+pytz>=2021.1
+
+# Optional - for advanced features
+# jupyter>=1.0.0
+# ipywidgets>=7.6.0
+# ipython>=7.0.0
