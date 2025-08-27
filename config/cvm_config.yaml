@@ -1,0 +1,169 @@
+# CVM Ultra Robusto - Configuração Principal
+# Sistema de download e processamento de dados da CVM
+
+# Configurações do banco de dados
+database:
+  path: 'data/cvm_ultra_robusto.db'
+  backup_path: 'data/backups/'
+  max_backup_files: 10
+  vacuum_after_operations: true
+
+# Configurações de download
+download:
+  timeout: 300
+  max_retries: 5
+  retry_delay: 10
+  chunk_size: 8192
+  user_agent: 'CVM-Ultra-Robusto/1.0'
+  parallel_downloads: 3
+  temp_dir: 'data/temp/'
+
+# Configurações de processamento
+processing:
+  batch_size: 10000
+  max_workers: 4
+  memory_limit_mb: 2048
+  cleanup_temp_files: true
+
+# Configurações de logging
+logging:
+  level: 'INFO'
+  file: 'logs/cvm_ultra_robusto.log'
+  max_file_size_mb: 100
+  backup_count: 5
+  format: '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+
+# Endpoints da CVM
+cvm_endpoints:
+  base_url: 'https://dados.cvm.gov.br/dados/'
+
+  # Fundos de Investimento
+  fundos_investimento:
+    - name: 'cadastro_fi'
+      url: 'FI/DOC/INF_ESTATU/DADOS/'
+      description: 'Cadastro de Fundos de Investimento'
+      file_pattern: 'inf_estatu_*.zip'
+
+    - name: 'informes_diarios_fi'
+      url: 'FI/DOC/INF_DIARIO/DADOS/'
+      description: 'Informes Diários de Fundos de Investimento'
+      file_pattern: 'inf_diario_fi_*.zip'
+
+    - name: 'demonstracoes_fi'
+      url: 'FI/DOC/INF_ANUAL/DADOS/'
+      description: 'Demonstrações Anuais de Fundos de Investimento'
+      file_pattern: 'inf_anual_fi_*.zip'
+
+    - name: 'perfil_mensal_fi'
+      url: 'FI/DOC/PERFIL_MENSAL/DADOS/'
+      description: 'Perfil Mensal de Fundos de Investimento'
+      file_pattern: 'perfil_mensal_fi_*.zip'
+
+  # Fundos Imobiliários
+  fundos_imobiliarios:
+    - name: 'cadastro_fii'
+      url: 'FII/DOC/INF_ESTATU/DADOS/'
+      description: 'Cadastro de Fundos Imobiliários'
+      file_pattern: 'inf_estatu_fii_*.zip'
+
+    - name: 'informes_diarios_fii'
+      url: 'FII/DOC/INF_DIARIO/DADOS/'
+      description: 'Informes Diários de Fundos Imobiliários'
+      file_pattern: 'inf_diario_fii_*.zip'
+
+    - name: 'demonstracoes_fii'
+      url: 'FII/DOC/INF_ANUAL/DADOS/'
+      description: 'Demonstrações Anuais de Fundos Imobiliários'
+      file_pattern: 'inf_anual_fii_*.zip'
+
+  # Fundos de Previdência
+  fundos_previdencia:
+    - name: 'cadastro_fp'
+      url: 'FP/DOC/INF_ESTATU/DADOS/'
+      description: 'Cadastro de Fundos de Previdência'
+      file_pattern: 'inf_estatu_fp_*.zip'
+
+    - name: 'informes_diarios_fp'
+      url: 'FP/DOC/INF_DIARIO/DADOS/'
+      description: 'Informes Diários de Fundos de Previdência'
+      file_pattern: 'inf_diario_fp_*.zip'
+
+  # Administradores
+  administradores:
+    - name: 'cadastro_admin'
+      url: 'ADMIN/DOC/INF_ESTATU/DADOS/'
+      description: 'Cadastro de Administradores'
+      file_pattern: 'inf_estatu_admin_*.zip'
+
+    - name: 'informes_diarios_admin'
+      url: 'ADMIN/DOC/INF_DIARIO/DADOS/'
+      description: 'Informes Diários de Administradores'
+      file_pattern: 'inf_diario_admin_*.zip'
+
+# Configurações de tabelas SQL
+sql_tables:
+  # Fundos de Investimento
+  fundos_investimento:
+    - name: 'fi_cadastro'
+      description: 'Cadastro de Fundos de Investimento'
+      primary_key: 'cnpj_fundo'
+
+    - name: 'fi_informes_diarios'
+      description: 'Informes Diários de Fundos de Investimento'
+      primary_key: 'id'
+      indexes: ['cnpj_fundo', 'data_informe']
+
+    - name: 'fi_demonstracoes'
+      description: 'Demonstrações Anuais de Fundos de Investimento'
+      primary_key: 'id'
+      indexes: ['cnpj_fundo', 'exercicio']
+
+    - name: 'fi_perfil_mensal'
+      description: 'Perfil Mensal de Fundos de Investimento'
+      primary_key: 'id'
+      indexes: ['cnpj_fundo', 'data_perfil']
+
+  # Fundos Imobiliários
+  fundos_imobiliarios:
+    - name: 'fii_cadastro'
+      description: 'Cadastro de Fundos Imobiliários'
+      primary_key: 'cnpj_fundo'
+
+    - name: 'fii_informes_diarios'
+      description: 'Informes Diários de Fundos Imobiliários'
+      primary_key: 'id'
+      indexes: ['cnpj_fundo', 'data_informe']
+
+    - name: 'fii_demonstracoes'
+      description: 'Demonstrações Anuais de Fundos Imobiliários'
+      primary_key: 'id'
+      indexes: ['cnpj_fundo', 'exercicio']
+
+  # Fundos de Previdência
+  fundos_previdencia:
+    - name: 'fp_cadastro'
+      description: 'Cadastro de Fundos de Previdência'
+      primary_key: 'cnpj_fundo'
+
+    - name: 'fp_informes_diarios'
+      description: 'Informes Diários de Fundos de Previdência'
+      primary_key: 'id'
+      indexes: ['cnpj_fundo', 'data_informe']
+
+  # Administradores
+  administradores:
+    - name: 'admin_cadastro'
+      description: 'Cadastro de Administradores'
+      primary_key: 'cnpj_administrador'
+
+    - name: 'admin_informes_diarios'
+      description: 'Informes Diários de Administradores'
+      primary_key: 'id'
+      indexes: ['cnpj_administrador', 'data_informe']
+
+# Configurações de monitoramento
+monitoring:
+  health_check_interval: 300 # 5 minutos
+  performance_metrics: true
+  error_reporting: true
+  auto_cleanup: true

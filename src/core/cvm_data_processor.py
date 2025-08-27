@@ -1,1011 +1,832 @@
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 """
-CVM Data Processor
-Sistema que processa todos os arquivos baixados da CVM e os insere no banco SQLite
-
-Funcionalidades:
-- Extração de ZIPs com múltiplos encodings
-- Processamento de CSVs com validação
-- Mapeamento inteligente de colunas
-- Inserção otimizada no banco
-- Tratamento de erros robusto
-- Logs detalhados de processamento
+🚀 CVM Data Processor - Sistema de Processamento Ultra Robusto
+Processamento automático de todas as bases baixadas da CVM
 """
 
 import os
 import sys
-import zipfile
-import io
 import pandas as pd
-import sqlite3
+import zipfile
 import logging
+import yaml
 import time
-import hashlib
+import sqlite3
 from datetime import datetime
+from typing import Dict, List, Optional, Any, Tuple
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Any, Union
-import warnings
-warnings.filterwarnings('ignore')
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import queue
+import shutil
+import json
+import hashlib
+from dataclasses import dataclass
+from enum import Enum
 
-logger = logging.getLogger(__name__)
+# Adicionar src ao path
+sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
+from utils.cvm_crud_utils import CVMCRUDUtils
+
+
+class ProcessingStatus(Enum):
+    """Status possíveis para processamento"""
+    PENDING = "pending"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    VALIDATING = "validating"
+
+
+@dataclass
+class ProcessingTask:
+    """Representa uma tarefa de processamento"""
+    file_path: str
+    file_name: str
+    category: str
+    description: str
+    status: ProcessingStatus
+    start_time: Optional[datetime] = None
+    end_time: Optional[datetime] = None
+    error_message: str = ""
+    records_processed: int = 0
+    tables_created: List[str] = None
+    processing_time: float = 0.0
+
 
 class CVMDataProcessor:
     """
-    Processador de dados CVM que extrai e processa todos os arquivos baixados
+    Sistema de processamento ultra robusto para bases da CVM
     """
     
-    def __init__(self, db_path: str = "cvm_completo_ultra_robusto.db"):
-        self.db_path = db_path
-        self.data_dir = Path("data")
-        self.processed_files = set()
+    def __init__(self, config_path: str = "config/cvm_config.yaml"):
+        """
+        Inicializa o processador
+        
+        Args:
+            config_path: Caminho para arquivo de configuração
+        """
+        self.config_path = config_path
+        self.config = self._load_config()
+        self.logger = self._setup_logger()
+        
+        # Diretórios
+        self.data_dir = Path(self.config['database']['path']).parent
+        self.temp_dir = Path(self.config['download']['temp_dir'])
+        self.backup_dir = Path(self.config['database']['backup_path'])
+        
+        # Banco de dados
+        self.db_path = self.config['database']['path']
+        self.crud = CVMCRUDUtils(self.db_path)
+        
+        # Pool de threads para processamento paralelo
+        self.max_workers = self.config['processing']['max_workers']
+        self.executor = ThreadPoolExecutor(max_workers=self.max_workers)
+        
+        # Fila de tarefas
+        self.task_queue = queue.Queue()
+        self.completed_tasks = []
+        self.failed_tasks = []
+        
+        # Estatísticas
         self.stats = {
             'total_files': 0,
             'processed_files': 0,
             'failed_files': 0,
-            'total_records': 0,
-            'start_time': datetime.now()
+            'total_records_processed': 0,
+            'tables_created': 0,
+            'start_time': None,
+            'end_time': None
         }
         
-        # Configurar banco de dados
-        self._setup_database()
-        
-        logger.info("🔧 CVM Data Processor inicializado")
+        # Inicializar banco de dados
+        self._init_database()
     
-    def _setup_database(self):
-        """Configura banco de dados com todas as tabelas necessárias"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
+    def _load_config(self) -> Dict[str, Any]:
+        """Carrega configuração do arquivo YAML"""
+        try:
+            with open(self.config_path, 'r', encoding='utf-8') as f:
+                return yaml.safe_load(f)
+        except Exception as e:
+            raise Exception(f"Erro ao carregar configuração: {e}")
+    
+    def _setup_logger(self) -> logging.Logger:
+        """Configura o sistema de logging"""
+        logger = logging.getLogger('CVMDataProcessor')
+        logger.setLevel(logging.INFO)
         
-        # 1. FUNDOS DE INVESTIMENTO (FI)
+        # Handler para arquivo
+        log_file = self.config['logging']['file']
+        file_handler = logging.FileHandler(log_file, encoding='utf-8')
+        file_handler.setLevel(logging.INFO)
         
-        # Cadastro de Fundos
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS fi_cadastro (
-                tp_fundo TEXT,
-                cnpj_fundo TEXT PRIMARY KEY,
-                denom_social TEXT,
-                dt_reg TEXT,
-                dt_const TEXT,
-                cd_cvm TEXT,
-                dt_cancel TEXT,
-                sit TEXT,
-                dt_ini_sit TEXT,
-                dt_ini_ativ TEXT,
-                dt_ini_exerc TEXT,
-                dt_fim_exerc TEXT,
-                classe TEXT,
-                dt_ini_classe TEXT,
-                rentab_fundo TEXT,
-                condom TEXT,
-                fundo_cotas TEXT,
-                fundo_exclusivo TEXT,
-                trib_lprazo TEXT,
-                publico_alvo TEXT,
-                entid_invest TEXT,
-                taxa_perfm TEXT,
-                inf_taxa_perfm TEXT,
-                taxa_adm TEXT,
-                inf_taxa_adm TEXT,
-                vl_patrim_liq TEXT,
-                dt_patrim_liq TEXT,
-                diretor TEXT,
-                cnpj_admin TEXT,
-                admin TEXT,
-                pf_pj_gestor TEXT,
-                cpf_cnpj_gestor TEXT,
-                gestor TEXT,
-                cnpj_auditor TEXT,
-                auditor TEXT,
-                cnpj_custodiante TEXT,
-                custodiante TEXT,
-                cnpj_controlador TEXT,
-                controlador TEXT,
-                invest_cempr_exter TEXT,
-                classe_anbima TEXT,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
+        # Handler para console
+        console_handler = logging.StreamHandler()
+        console_handler.setLevel(logging.INFO)
         
-        # Classes de Cotas
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS fi_classes (
-                tp_fundo TEXT,
-                cnpj_fundo TEXT,
-                cnpj_classe TEXT PRIMARY KEY,
-                cd_classe TEXT,
-                denom_classe TEXT,
-                dt_ini_classe TEXT,
-                dt_fim_classe TEXT,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
+        # Formatter
+        formatter = logging.Formatter(self.config['logging']['format'])
+        file_handler.setFormatter(formatter)
+        console_handler.setFormatter(formatter)
         
-        # Subclasses de Cotas
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS fi_subclasses (
-                tp_fundo TEXT,
-                cnpj_fundo TEXT,
-                cnpj_classe TEXT,
-                cnpj_subclasse TEXT PRIMARY KEY,
-                cd_subclasse TEXT,
-                denom_subclasse TEXT,
-                dt_ini_subclasse TEXT,
-                dt_fim_subclasse TEXT,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
+        logger.addHandler(file_handler)
+        logger.addHandler(console_handler)
         
-        # Informes Diários
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS fi_informes_diarios (
-                cnpj_fundo TEXT NOT NULL,
-                dt_comptc TEXT NOT NULL,
-                vl_total REAL,
-                vl_quota REAL,
-                vl_patrim_liq REAL,
-                captc_dia REAL,
-                resg_dia REAL,
-                nr_cotst INTEGER,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (cnpj_fundo, dt_comptc)
-            )
-        ''')
-        
-        # Carteiras Detalhadas (CDA) - Blocos
-        cda_blocos = [
-            ('fi_cda_bloco_1_titulos_publicos', 'Títulos Públicos SELIC'),
-            ('fi_cda_bloco_2_cotas_fundos', 'Cotas de Fundos'),
-            ('fi_cda_bloco_3_swap', 'SWAP'),
-            ('fi_cda_bloco_4_ativos_codificados', 'Ativos Codificados'),
-            ('fi_cda_bloco_5_depositos_prazo', 'Depósitos a Prazo'),
-            ('fi_cda_bloco_6_titulos_agro_credito', 'Títulos Agro/Crédito'),
-            ('fi_cda_bloco_7_investimento_exterior', 'Investimento Exterior'),
-            ('fi_cda_bloco_8_demais_ativos', 'Demais Ativos'),
-            ('fi_cda_confidencial', 'Dados Confidenciais'),
-            ('fi_cda_fiim', 'Fundos de Índice'),
-            ('fi_cda_pl', 'Patrimônio Líquido')
-        ]
-        
-        for table_name, description in cda_blocos:
-            cursor.execute(f'''
-                CREATE TABLE IF NOT EXISTS {table_name} (
-                    cnpj_fundo TEXT NOT NULL,
-                    dt_comptc TEXT NOT NULL,
-                    cd_ativo TEXT,
-                    tp_ativo TEXT,
-                    dt_vencto TEXT,
-                    tp_aplicacao TEXT,
-                    empresa_ligada TEXT,
-                    vl_mercado REAL,
-                    nome_emissor TEXT,
-                    cpf_cnpj_emissor TEXT,
-                    cd_pais TEXT,
-                    cd_bolsa TEXT,
-                    cd_negociacao TEXT,
-                    ds_ativo TEXT,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                )
-            ''')
-        
-        # 2. FUNDOS IMOBILIÁRIOS (FII)
-        
-        # Cadastro FII
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS fii_cadastro (
-                cnpj_fundo TEXT PRIMARY KEY,
-                denom_social TEXT,
-                dt_reg TEXT,
-                sit TEXT,
-                dt_ini_sit TEXT,
-                dt_ini_ativ TEXT,
-                dt_ini_exerc TEXT,
-                dt_fim_exerc TEXT,
-                classe TEXT,
-                dt_ini_classe TEXT,
-                rentab_fundo TEXT,
-                condom TEXT,
-                fundo_cotas TEXT,
-                fundo_exclusivo TEXT,
-                trib_lprazo TEXT,
-                publico_alvo TEXT,
-                entid_invest TEXT,
-                taxa_perfm TEXT,
-                inf_taxa_perfm TEXT,
-                taxa_adm TEXT,
-                inf_taxa_adm TEXT,
-                vl_patrim_liq TEXT,
-                dt_patrim_liq TEXT,
-                diretor TEXT,
-                cnpj_admin TEXT,
-                admin TEXT,
-                pf_pj_gestor TEXT,
-                cpf_cnpj_gestor TEXT,
-                gestor TEXT,
-                cnpj_auditor TEXT,
-                auditor TEXT,
-                cnpj_custodiante TEXT,
-                custodiante TEXT,
-                cnpj_controlador TEXT,
-                controlador TEXT,
-                invest_cempr_exter TEXT,
-                classe_anbima TEXT,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        
-        # Informes FII
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS fii_informes_diarios (
-                cnpj_fundo TEXT NOT NULL,
-                dt_comptc TEXT NOT NULL,
-                vl_total REAL,
-                vl_quota REAL,
-                vl_patrim_liq REAL,
-                captc_dia REAL,
-                resg_dia REAL,
-                nr_cotst INTEGER,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (cnpj_fundo, dt_comptc)
-            )
-        ''')
-        
-        # Carteiras FII
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS fii_carteiras (
-                cnpj_fundo TEXT NOT NULL,
-                dt_comptc TEXT NOT NULL,
-                cd_ativo TEXT,
-                tp_ativo TEXT,
-                vl_mercado REAL,
-                nome_emissor TEXT,
-                cpf_cnpj_emissor TEXT,
-                dt_vencto TEXT,
-                tp_aplicacao TEXT,
-                empresa_ligada TEXT,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        
-        # 3. FUNDOS DE PREVIDÊNCIA (FP)
-        
-        # Cadastro FP
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS fp_cadastro (
-                cnpj_fundo TEXT PRIMARY KEY,
-                denom_social TEXT,
-                dt_reg TEXT,
-                sit TEXT,
-                dt_ini_sit TEXT,
-                dt_ini_ativ TEXT,
-                dt_ini_exerc TEXT,
-                dt_fim_exerc TEXT,
-                classe TEXT,
-                dt_ini_classe TEXT,
-                rentab_fundo TEXT,
-                condom TEXT,
-                fundo_cotas TEXT,
-                fundo_exclusivo TEXT,
-                trib_lprazo TEXT,
-                publico_alvo TEXT,
-                entid_invest TEXT,
-                taxa_perfm TEXT,
-                inf_taxa_perfm TEXT,
-                taxa_adm TEXT,
-                inf_taxa_adm TEXT,
-                vl_patrim_liq TEXT,
-                dt_patrim_liq TEXT,
-                diretor TEXT,
-                cnpj_admin TEXT,
-                admin TEXT,
-                pf_pj_gestor TEXT,
-                cpf_cnpj_gestor TEXT,
-                gestor TEXT,
-                cnpj_auditor TEXT,
-                auditor TEXT,
-                cnpj_custodiante TEXT,
-                custodiante TEXT,
-                cnpj_controlador TEXT,
-                controlador TEXT,
-                invest_cempr_exter TEXT,
-                classe_anbima TEXT,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        
-        # Informes FP
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS fp_informes_diarios (
-                cnpj_fundo TEXT NOT NULL,
-                dt_comptc TEXT NOT NULL,
-                vl_total REAL,
-                vl_quota REAL,
-                vl_patrim_liq REAL,
-                captc_dia REAL,
-                resg_dia REAL,
-                nr_cotst INTEGER,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (cnpj_fundo, dt_comptc)
-            )
-        ''')
-        
-        # 4. FACFIF e FACFII
-        
-        # Cadastro FACFIF
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS facfif_cadastro (
-                cnpj_fundo TEXT PRIMARY KEY,
-                denom_social TEXT,
-                dt_reg TEXT,
-                sit TEXT,
-                dt_ini_sit TEXT,
-                dt_ini_ativ TEXT,
-                dt_ini_exerc TEXT,
-                dt_fim_exerc TEXT,
-                classe TEXT,
-                dt_ini_classe TEXT,
-                rentab_fundo TEXT,
-                condom TEXT,
-                fundo_cotas TEXT,
-                fundo_exclusivo TEXT,
-                trib_lprazo TEXT,
-                publico_alvo TEXT,
-                entid_invest TEXT,
-                taxa_perfm TEXT,
-                inf_taxa_perfm TEXT,
-                taxa_adm TEXT,
-                inf_taxa_adm TEXT,
-                vl_patrim_liq TEXT,
-                dt_patrim_liq TEXT,
-                diretor TEXT,
-                cnpj_admin TEXT,
-                admin TEXT,
-                pf_pj_gestor TEXT,
-                cpf_cnpj_gestor TEXT,
-                gestor TEXT,
-                cnpj_auditor TEXT,
-                auditor TEXT,
-                cnpj_custodiante TEXT,
-                custodiante TEXT,
-                cnpj_controlador TEXT,
-                controlador TEXT,
-                invest_cempr_exter TEXT,
-                classe_anbima TEXT,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        
-        # Cadastro FACFII
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS facfii_cadastro (
-                cnpj_fundo TEXT PRIMARY KEY,
-                denom_social TEXT,
-                dt_reg TEXT,
-                sit TEXT,
-                dt_ini_sit TEXT,
-                dt_ini_ativ TEXT,
-                dt_ini_exerc TEXT,
-                dt_fim_exerc TEXT,
-                classe TEXT,
-                dt_ini_classe TEXT,
-                rentab_fundo TEXT,
-                condom TEXT,
-                fundo_cotas TEXT,
-                fundo_exclusivo TEXT,
-                trib_lprazo TEXT,
-                publico_alvo TEXT,
-                entid_invest TEXT,
-                taxa_perfm TEXT,
-                inf_taxa_perfm TEXT,
-                taxa_adm TEXT,
-                inf_taxa_adm TEXT,
-                vl_patrim_liq TEXT,
-                dt_patrim_liq TEXT,
-                diretor TEXT,
-                cnpj_admin TEXT,
-                admin TEXT,
-                pf_pj_gestor TEXT,
-                cpf_cnpj_gestor TEXT,
-                gestor TEXT,
-                cnpj_auditor TEXT,
-                auditor TEXT,
-                cnpj_custodiante TEXT,
-                custodiante TEXT,
-                cnpj_controlador TEXT,
-                controlador TEXT,
-                invest_cempr_exter TEXT,
-                classe_anbima TEXT,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        
-        # 5. TABELAS DE CONTROLE
-        
-        # Controle de processamento
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS processamento_controle (
+        return logger
+    
+    def _init_database(self):
+        """Inicializa banco de dados para processamento"""
+        try:
+            # Tabela de controle de processamento
+            create_table_sql = """
+            CREATE TABLE IF NOT EXISTS processing_control (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                arquivo TEXT UNIQUE NOT NULL,
-                categoria TEXT NOT NULL,
-                subcategoria TEXT NOT NULL,
-                status TEXT DEFAULT 'pending',
-                tentativas INTEGER DEFAULT 0,
-                max_tentativas INTEGER DEFAULT 3,
-                ultimo_processamento TIMESTAMP,
-                registros_processados INTEGER DEFAULT 0,
-                erro TEXT,
-                checksum TEXT,
-                tamanho_bytes INTEGER,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        
-        # Histórico de processamento
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS processamento_historico (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                arquivo TEXT NOT NULL,
-                timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                file_path TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                description TEXT,
                 status TEXT NOT NULL,
-                registros_processados INTEGER,
-                tempo_processamento REAL,
-                erro TEXT,
-                checksum TEXT
+                start_time TEXT,
+                end_time TEXT,
+                error_message TEXT,
+                records_processed INTEGER DEFAULT 0,
+                tables_created TEXT,
+                processing_time REAL DEFAULT 0.0,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
-        ''')
-        
-        # Índices para performance
-        indices = [
-            "CREATE INDEX IF NOT EXISTS idx_fi_informes_data ON fi_informes_diarios(dt_comptc)",
-            "CREATE INDEX IF NOT EXISTS idx_fi_informes_cnpj ON fi_informes_diarios(cnpj_fundo)",
-            "CREATE INDEX IF NOT EXISTS idx_fii_informes_data ON fii_informes_diarios(dt_comptc)",
-            "CREATE INDEX IF NOT EXISTS idx_fii_informes_cnpj ON fii_informes_diarios(cnpj_fundo)",
-            "CREATE INDEX IF NOT EXISTS idx_fp_informes_data ON fp_informes_diarios(dt_comptc)",
-            "CREATE INDEX IF NOT EXISTS idx_fp_informes_cnpj ON fp_informes_diarios(cnpj_fundo)",
-            "CREATE INDEX IF NOT EXISTS idx_processamento_status ON processamento_controle(status)",
-            "CREATE INDEX IF NOT EXISTS idx_processamento_categoria ON processamento_controle(categoria)"
-        ]
-        
-        for idx in indices:
-            try:
-                cursor.execute(idx)
-            except:
-                pass  # Índice já existe
-        
-        conn.commit()
-        conn.close()
-        logger.info("✅ Banco de dados configurado com todas as tabelas")
+            """
+            self.crud.execute_query(create_table_sql, return_df=False)
+            
+            # Tabela de estatísticas de processamento
+            create_stats_sql = """
+            CREATE TABLE IF NOT EXISTS processing_stats (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                total_files INTEGER DEFAULT 0,
+                processed_files INTEGER DEFAULT 0,
+                failed_files INTEGER DEFAULT 0,
+                total_records_processed INTEGER DEFAULT 0,
+                tables_created INTEGER DEFAULT 0,
+                start_time TEXT,
+                end_time TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+            self.crud.execute_query(create_stats_sql, return_df=False)
+            
+            self.logger.info("Banco de dados de processamento inicializado")
+            
+        except Exception as e:
+            self.logger.error(f"Erro ao inicializar banco de dados: {e}")
     
-    def _extract_zip_content(self, zip_content: bytes) -> Dict[str, pd.DataFrame]:
-        """Extrai conteúdo de ZIP com múltiplos encodings"""
-        dataframes = {}
+    def process_all_files(self, force_reprocess: bool = False) -> Dict[str, Any]:
+        """
+        Processa todos os arquivos baixados
+        
+        Args:
+            force_reprocess: Se True, força reprocessamento mesmo se já processado
+            
+        Returns:
+            Dicionário com resultados do processamento
+        """
+        self.logger.info("🔄 INICIANDO PROCESSAMENTO COMPLETO DE TODAS AS BASES")
+        self.stats['start_time'] = datetime.now()
         
         try:
-            with zipfile.ZipFile(io.BytesIO(zip_content)) as zf:
-                for filename in zf.namelist():
-                    if filename.endswith('.csv'):
-                        with zf.open(filename) as file:
-                            # Tentar múltiplos encodings
-                            for encoding in ['utf-8', 'latin-1', 'cp1252', 'iso-8859-1']:
-                                try:
-                                    file.seek(0)
-                                    df = pd.read_csv(
-                                        file, 
-                                        encoding=encoding, 
-                                        sep=';', 
-                                        low_memory=False,
-                                        dtype=str  # Evita problemas de tipo
-                                    )
-                                    dataframes[filename] = df
-                                    logger.info(f"📄 CSV extraído: {filename} ({len(df):,} registros)")
-                                    break
-                                except (UnicodeDecodeError, pd.errors.ParserError):
-                                    continue
-                            else:
-                                logger.error(f"❌ Não foi possível ler: {filename}")
-                                
-        except Exception as e:
-            logger.error(f"❌ Erro ao extrair ZIP: {e}")
+            # Obter lista de arquivos para processar
+            files_to_process = self._get_files_to_process(force_reprocess)
             
-        return dataframes
+            if not files_to_process:
+                self.logger.warning("Nenhum arquivo encontrado para processamento")
+                return {'status': 'no_files', 'message': 'Nenhum arquivo encontrado'}
+            
+            self.stats['total_files'] = len(files_to_process)
+            self.logger.info(f"Encontrados {len(files_to_process)} arquivos para processamento")
+            
+            # Executar processamento em paralelo
+            futures = []
+            for file_info in files_to_process:
+                future = self.executor.submit(self._process_file, file_info)
+                futures.append((future, file_info))
+            
+            # Aguardar conclusão
+            for future, file_info in futures:
+                try:
+                    result = future.result()
+                    if result:
+                        self.completed_tasks.append(file_info)
+                        self.stats['processed_files'] += 1
+                        self.stats['total_records_processed'] += file_info.get('records_processed', 0)
+                        self.stats['tables_created'] += len(file_info.get('tables_created', []))
+                    else:
+                        self.failed_tasks.append(file_info)
+                        self.stats['failed_files'] += 1
+                except Exception as e:
+                    self.logger.error(f"Erro no processamento de {file_info['file_name']}: {e}")
+                    file_info['status'] = ProcessingStatus.FAILED.value
+                    file_info['error_message'] = str(e)
+                    self.failed_tasks.append(file_info)
+                    self.stats['failed_files'] += 1
+            
+            # Finalizar estatísticas
+            self.stats['end_time'] = datetime.now()
+            
+            # Salvar estatísticas no banco
+            self._save_processing_stats()
+            
+            # Relatório final
+            self._generate_processing_report()
+            
+            # Otimizar banco se configurado
+            if self.config['database']['vacuum_after_operations']:
+                self.logger.info("Executando VACUUM para otimizar banco...")
+                self.crud.vacuum_database()
+            
+            return {
+                'status': 'completed',
+                'total_files': self.stats['total_files'],
+                'processed_files': self.stats['processed_files'],
+                'failed_files': self.stats['failed_files'],
+                'total_records_processed': self.stats['total_records_processed'],
+                'tables_created': self.stats['tables_created'],
+                'duration': str(self.stats['end_time'] - self.stats['start_time'])
+            }
+            
+        except Exception as e:
+            self.logger.error(f"Erro durante processamento completo: {e}")
+            return {'status': 'error', 'message': str(e)}
     
-    def _identify_file_type(self, filename: str, content: bytes) -> Tuple[str, str]:
-        """Identifica tipo e categoria do arquivo"""
+    def _get_files_to_process(self, force_reprocess: bool = False) -> List[Dict[str, Any]]:
+        """
+        Obtém lista de arquivos para processamento
+        
+        Args:
+            force_reprocess: Se True, força reprocessamento
+            
+        Returns:
+            Lista de arquivos para processamento
+        """
+        files_to_process = []
+        
+        try:
+            # Verificar arquivos no diretório temporário
+            if self.temp_dir.exists():
+                for file_path in self.temp_dir.rglob("*.zip"):
+                    file_info = {
+                        'file_path': str(file_path),
+                        'file_name': file_path.name,
+                        'category': self._determine_category(file_path.name),
+                        'description': self._get_file_description(file_path.name),
+                        'status': ProcessingStatus.PENDING.value,
+                        'records_processed': 0,
+                        'tables_created': [],
+                        'processing_time': 0.0
+                    }
+                    
+                    # Verificar se já foi processado
+                    if not force_reprocess and self._is_already_processed(file_path.name):
+                        self.logger.info(f"Arquivo já processado: {file_path.name}")
+                        continue
+                    
+                    files_to_process.append(file_info)
+            
+            # Verificar arquivos no diretório de dados
+            if self.data_dir.exists():
+                for file_path in self.data_dir.rglob("*.zip"):
+                    if file_path.parent != self.temp_dir:  # Evitar duplicatas
+                        file_info = {
+                            'file_path': str(file_path),
+                            'file_name': file_path.name,
+                            'category': self._determine_category(file_path.name),
+                            'description': self._get_file_description(file_path.name),
+                            'status': ProcessingStatus.PENDING.value,
+                            'records_processed': 0,
+                            'tables_created': [],
+                            'processing_time': 0.0
+                        }
+                        
+                        if not force_reprocess and self._is_already_processed(file_path.name):
+                            continue
+                        
+                        files_to_process.append(file_info)
+            
+            return files_to_process
+            
+        except Exception as e:
+            self.logger.error(f"Erro ao obter arquivos para processamento: {e}")
+            return []
+    
+    def _determine_category(self, filename: str) -> str:
+        """Determina categoria do arquivo baseado no nome"""
         filename_lower = filename.lower()
         
-        # Fundos de Investimento
-        if 'cad_fi.csv' in filename_lower:
-            return 'fundos_investimento', 'cadastro'
-        elif 'registro_fundo_classe.zip' in filename_lower:
-            return 'fundos_investimento', 'cadastro_rcvm175'
-        elif 'inf_diario_fi_' in filename_lower:
-            return 'fundos_investimento', 'informes_diarios'
-        elif 'cda_fi_' in filename_lower:
-            return 'fundos_investimento', 'carteiras_detalhadas'
-        
-        # Fundos Imobiliários
-        elif 'cad_fii.csv' in filename_lower:
-            return 'fundos_imobiliarios', 'cadastro'
-        elif 'inf_diario_fii_' in filename_lower:
-            return 'fundos_imobiliarios', 'informes'
-        elif 'cda_fii_' in filename_lower:
-            return 'fundos_imobiliarios', 'carteiras'
-        
-        # Fundos de Previdência
-        elif 'cad_fp.csv' in filename_lower:
-            return 'fundos_previdencia', 'cadastro'
-        elif 'inf_diario_fp_' in filename_lower:
-            return 'fundos_previdencia', 'informes'
-        
-        # FACFIF
-        elif 'cad_facfif.csv' in filename_lower:
-            return 'facfif', 'cadastro'
-        elif 'inf_diario_facfif_' in filename_lower:
-            return 'facfif', 'informes'
-        
-        # FACFII
-        elif 'cad_facfii.csv' in filename_lower:
-            return 'facfii', 'cadastro'
-        elif 'inf_diario_facfii_' in filename_lower:
-            return 'facfii', 'informes'
-        
+        if 'fi_' in filename_lower or 'fundos_investimento' in filename_lower:
+            return 'fundos_investimento'
+        elif 'fii_' in filename_lower or 'fundos_imobiliarios' in filename_lower:
+            return 'fundos_imobiliarios'
+        elif 'fp_' in filename_lower or 'fundos_previdencia' in filename_lower:
+            return 'fundos_previdencia'
+        elif 'admin' in filename_lower or 'administradores' in filename_lower:
+            return 'administradores'
         else:
-            return 'desconhecido', 'desconhecido'
+            return 'outros'
     
-    def _process_cadastro_fi(self, df: pd.DataFrame, conn: sqlite3.Connection):
-        """Processa cadastro de fundos de investimento"""
+    def _get_file_description(self, filename: str) -> str:
+        """Obtém descrição do arquivo baseado no nome"""
+        filename_lower = filename.lower()
+        
+        if 'cadastro' in filename_lower or 'inf_estatu' in filename_lower:
+            return 'Cadastro'
+        elif 'informe_diario' in filename_lower or 'inf_diario' in filename_lower:
+            return 'Informe Diário'
+        elif 'demonstracao' in filename_lower or 'inf_anual' in filename_lower:
+            return 'Demonstração Anual'
+        elif 'perfil_mensal' in filename_lower:
+            return 'Perfil Mensal'
+        else:
+            return 'Dados'
+    
+    def _is_already_processed(self, filename: str) -> bool:
+        """Verifica se arquivo já foi processado"""
         try:
-            # Mapear colunas
-            column_mapping = {
-                'TP_FUNDO': 'tp_fundo',
-                'CNPJ_FUNDO': 'cnpj_fundo',
-                'DENOM_SOCIAL': 'denom_social',
-                'DT_REG': 'dt_reg',
-                'DT_CONST': 'dt_const',
-                'CD_CVM': 'cd_cvm',
-                'DT_CANCEL': 'dt_cancel',
-                'SIT': 'sit',
-                'DT_INI_SIT': 'dt_ini_sit',
-                'DT_INI_ATIV': 'dt_ini_ativ',
-                'DT_INI_EXERC': 'dt_ini_exerc',
-                'DT_FIM_EXERC': 'dt_fim_exerc',
-                'CLASSE': 'classe',
-                'DT_INI_CLASSE': 'dt_ini_classe',
-                'RENTAB_FUNDO': 'rentab_fundo',
-                'CONDOM': 'condom',
-                'FUNDO_COTAS': 'fundo_cotas',
-                'FUNDO_EXCLUSIVO': 'fundo_exclusivo',
-                'TRIB_LPRAZO': 'trib_lprazo',
-                'PUBLICO_ALVO': 'publico_alvo',
-                'ENTID_INVEST': 'entid_invest',
-                'TAXA_PERFM': 'taxa_perfm',
-                'INF_TAXA_PERFM': 'inf_taxa_perfm',
-                'TAXA_ADM': 'taxa_adm',
-                'INF_TAXA_ADM': 'inf_taxa_adm',
-                'VL_PATRIM_LIQ': 'vl_patrim_liq',
-                'DT_PATRIM_LIQ': 'dt_patrim_liq',
-                'DIRETOR': 'diretor',
-                'CNPJ_ADMIN': 'cnpj_admin',
-                'ADMIN': 'admin',
-                'PF_PJ_GESTOR': 'pf_pj_gestor',
-                'CPF_CNPJ_GESTOR': 'cpf_cnpj_gestor',
-                'GESTOR': 'gestor',
-                'CNPJ_AUDITOR': 'cnpj_auditor',
-                'AUDITOR': 'auditor',
-                'CNPJ_CUSTODIANTE': 'cnpj_custodiante',
-                'CUSTODIANTE': 'custodiante',
-                'CNPJ_CONTROLADOR': 'cnpj_controlador',
-                'CONTROLADOR': 'controlador',
-                'INVEST_CEMPR_EXTER': 'invest_cempr_exter',
-                'CLASSE_ANBIMA': 'classe_anbima'
-            }
-            
-            # Renomear colunas
-            df_renamed = df.rename(columns=column_mapping)
-            
-            # Adicionar coluna de atualização
-            df_renamed['updated_at'] = datetime.now()
-            
-            # Inserir no banco
-            df_renamed.to_sql('fi_cadastro', conn, if_exists='replace', index=False, method='multi')
-            
-            logger.info(f"✅ Cadastro FI processado: {len(df_renamed):,} registros")
-            return len(df_renamed)
-            
+            query = "SELECT COUNT(*) FROM processing_control WHERE file_name = ? AND status = 'completed'"
+            result = self.crud.execute_query(query, (filename,), return_df=False)
+            return result[0] > 0 if result else False
         except Exception as e:
-            logger.error(f"❌ Erro ao processar cadastro FI: {e}")
-            raise
+            self.logger.error(f"Erro ao verificar se arquivo foi processado: {e}")
+            return False
     
-    def _process_informes_diarios_fi(self, df: pd.DataFrame, conn: sqlite3.Connection):
-        """Processa informes diários de fundos de investimento"""
-        try:
-            # Mapear colunas
-            column_mapping = {
-                'CNPJ_FUNDO': 'cnpj_fundo',
-                'CNPJ_FUNDO_CLASSE': 'cnpj_fundo',
-                'DT_COMPTC': 'dt_comptc',
-                'VL_TOTAL': 'vl_total',
-                'VL_PATRIM_LIQ': 'vl_patrim_liq',
-                'VL_QUOTA': 'vl_quota',
-                'CAPTC_DIA': 'captc_dia',
-                'RESG_DIA': 'resg_dia',
-                'NR_COTST': 'nr_cotst'
-            }
+    def _process_file(self, file_info: Dict[str, Any]) -> bool:
+        """
+        Processa um arquivo específico
+        
+        Args:
+            file_info: Informações do arquivo
             
-            # Renomear colunas
-            df_renamed = df.rename(columns=column_mapping)
-            
-            # Garantir que as colunas necessárias existem
-            colunas_necessarias = ['cnpj_fundo', 'dt_comptc', 'vl_total', 
-                                  'vl_patrim_liq', 'vl_quota', 'captc_dia', 
-                                  'resg_dia', 'nr_cotst']
-            
-            for coluna in colunas_necessarias:
-                if coluna not in df_renamed.columns:
-                    df_renamed[coluna] = None
-            
-            # Adicionar coluna de atualização
-            df_renamed['updated_at'] = datetime.now()
-            
-            # Selecionar apenas as colunas necessárias
-            df_final = df_renamed[colunas_necessarias + ['updated_at']]
-            
-            # Inserir no banco com controle de duplicatas
-            try:
-                df_final.to_sql('fi_informes_diarios', conn, if_exists='append', index=False, method='multi')
-            except Exception as e:
-                if "UNIQUE constraint failed" in str(e):
-                    # Inserir um por vez ignorando duplicatas
-                    registros_inseridos = 0
-                    for _, row in df_final.iterrows():
-                        try:
-                            row.to_frame().T.to_sql('fi_informes_diarios', conn, 
-                                                  if_exists='append', index=False)
-                            registros_inseridos += 1
-                        except:
-                            pass  # Ignora duplicatas
-                    logger.info(f"✅ Informes FI processados: {registros_inseridos:,} registros (duplicatas ignoradas)")
-                    return registros_inseridos
-                else:
-                    raise e
-            
-            logger.info(f"✅ Informes FI processados: {len(df_final):,} registros")
-            return len(df_final)
-            
-        except Exception as e:
-            logger.error(f"❌ Erro ao processar informes FI: {e}")
-            raise
-    
-    def _process_cda_fi(self, df: pd.DataFrame, conn: sqlite3.Connection, filename: str):
-        """Processa carteiras detalhadas (CDA) de fundos de investimento"""
-        try:
-            # Identificar bloco baseado no nome do arquivo
-            filename_lower = filename.lower()
-            
-            if 'blc_1' in filename_lower:
-                table_name = 'fi_cda_bloco_1_titulos_publicos'
-            elif 'blc_2' in filename_lower:
-                table_name = 'fi_cda_bloco_2_cotas_fundos'
-            elif 'blc_3' in filename_lower:
-                table_name = 'fi_cda_bloco_3_swap'
-            elif 'blc_4' in filename_lower:
-                table_name = 'fi_cda_bloco_4_ativos_codificados'
-            elif 'blc_5' in filename_lower:
-                table_name = 'fi_cda_bloco_5_depositos_prazo'
-            elif 'blc_6' in filename_lower:
-                table_name = 'fi_cda_bloco_6_titulos_agro_credito'
-            elif 'blc_7' in filename_lower:
-                table_name = 'fi_cda_bloco_7_investimento_exterior'
-            elif 'blc_8' in filename_lower:
-                table_name = 'fi_cda_bloco_8_demais_ativos'
-            elif 'confid' in filename_lower:
-                table_name = 'fi_cda_confidencial'
-            elif 'fiim' in filename_lower:
-                table_name = 'fi_cda_fiim'
-            elif 'pl' in filename_lower:
-                table_name = 'fi_cda_pl'
-            else:
-                logger.warning(f"⚠️ Tipo de CDA não identificado: {filename}")
-                return 0
-            
-            # Mapear colunas comuns
-            column_mapping = {
-                'CNPJ_FUNDO': 'cnpj_fundo',
-                'DT_COMPTC': 'dt_comptc',
-                'VL_MERCADO': 'vl_mercado',
-                'CD_ATIVO': 'cd_ativo',
-                'TP_ATIVO': 'tp_ativo',
-                'DT_VENCTO': 'dt_vencto',
-                'TP_APLICACAO': 'tp_aplicacao',
-                'EMPRESA_LIGADA': 'empresa_ligada',
-                'NOME_EMISSOR': 'nome_emissor',
-                'CPF_CNPJ_EMISSOR': 'cpf_cnpj_emissor',
-                'CD_PAIS': 'cd_pais',
-                'CD_BOLSA': 'cd_bolsa',
-                'CD_NEGOCIACAO': 'cd_negociacao',
-                'DS_ATIVO': 'ds_ativo'
-            }
-            
-            # Renomear colunas
-            df_renamed = df.rename(columns=column_mapping)
-            
-            # Adicionar coluna de atualização
-            df_renamed['updated_at'] = datetime.now()
-            
-            # Inserir no banco
-            df_renamed.to_sql(table_name, conn, if_exists='append', index=False, method='multi')
-            
-            logger.info(f"✅ CDA {table_name} processado: {len(df_renamed):,} registros")
-            return len(df_renamed)
-            
-        except Exception as e:
-            logger.error(f"❌ Erro ao processar CDA FI: {e}")
-            raise
-    
-    def _process_file(self, file_path: Path) -> Dict[str, Any]:
-        """Processa um arquivo individual"""
+        Returns:
+            True se sucesso, False caso contrário
+        """
+        file_info['status'] = ProcessingStatus.PROCESSING.value
+        file_info['start_time'] = datetime.now()
         start_time = time.time()
         
         try:
-            # Ler arquivo
-            with open(file_path, 'rb') as f:
-                content = f.read()
+            self.logger.info(f"🔄 Processando arquivo: {file_info['file_name']}")
             
-            # Calcular checksum
-            checksum = hashlib.md5(content).hexdigest()
+            # Verificar se é arquivo ZIP
+            if not file_info['file_name'].endswith('.zip'):
+                self.logger.warning(f"Arquivo não é ZIP: {file_info['file_name']}")
+                return False
             
-            # Identificar tipo
-            categoria, subcategoria = self._identify_file_type(file_path.name, content)
+            # Extrair arquivo ZIP
+            extracted_files = self._extract_zip_file(file_info['file_path'])
+            if not extracted_files:
+                self.logger.error(f"Falha ao extrair ZIP: {file_info['file_name']}")
+                return False
             
-            if categoria == 'desconhecido':
-                logger.warning(f"⚠️ Tipo de arquivo não identificado: {file_path.name}")
-                return {
-                    'success': False,
-                    'error': 'Tipo de arquivo não identificado',
-                    'registros': 0
-                }
+            # Processar cada arquivo extraído
+            total_records = 0
+            tables_created = []
             
-            # Conectar ao banco
-            conn = sqlite3.connect(self.db_path)
-            
-            try:
-                if file_path.suffix.lower() == '.zip':
-                    # Processar ZIP
-                    dataframes = self._extract_zip_content(content)
-                    total_registros = 0
+            for extracted_file in extracted_files:
+                try:
+                    # Determinar tipo de arquivo
+                    file_type = self._determine_file_type(extracted_file)
                     
-                    for filename, df in dataframes.items():
-                        if 'registro_fundo' in filename.lower():
-                            if 'classe' in filename.lower():
-                                # RCVM175 - múltiplas tabelas
-                                # TODO: Implementar processamento RCVM175
-                                logger.info(f"📋 RCVM175 detectado: {filename}")
-                            else:
-                                # Cadastro simples
-                                registros = self._process_cadastro_fi(df, conn)
-                                total_registros += registros
+                    # Ler dados
+                    df = self._read_data_file(extracted_file, file_type)
+                    
+                    if df is not None and not df.empty:
+                        # Processar dados
+                        processed_df = self._process_dataframe(df, file_type, file_info['category'])
                         
-                        elif 'inf_diario' in filename.lower():
-                            registros = self._process_informes_diarios_fi(df, conn)
-                            total_registros += registros
-                        
-                        elif 'cda' in filename.lower():
-                            registros = self._process_cda_fi(df, conn, filename)
-                            total_registros += registros
+                        # Salvar no banco
+                        table_name = self._generate_table_name(file_info['file_name'], file_type)
+                        if self._save_to_database(processed_df, table_name, file_info['category']):
+                            tables_created.append(table_name)
+                            total_records += len(processed_df)
+                            
+                            self.logger.info(f"✅ Tabela {table_name} criada com {len(processed_df)} registros")
+                        else:
+                            self.logger.error(f"❌ Falha ao salvar tabela {table_name}")
                     
-                elif file_path.suffix.lower() == '.csv':
-                    # Processar CSV direto
-                    df = pd.read_csv(file_path, sep=';', encoding='utf-8', low_memory=False, dtype=str)
+                    # Limpar arquivo extraído
+                    os.remove(extracted_file)
                     
-                    if 'cad_fi' in file_path.name.lower():
-                        registros = self._process_cadastro_fi(df, conn)
-                        total_registros = registros
-                    elif 'inf_diario' in file_path.name.lower():
-                        registros = self._process_informes_diarios_fi(df, conn)
-                        total_registros = registros
-                    else:
-                        logger.warning(f"⚠️ CSV não processado: {file_path.name}")
-                        total_registros = 0
+                except Exception as e:
+                    self.logger.error(f"Erro ao processar arquivo extraído {extracted_file}: {e}")
+                    continue
+            
+            # Atualizar estatísticas
+            file_info['records_processed'] = total_records
+            file_info['tables_created'] = tables_created
+            file_info['processing_time'] = time.time() - start_time
+            file_info['status'] = ProcessingStatus.COMPLETED.value
+            file_info['end_time'] = datetime.now()
+            
+            # Salvar no banco de controle
+            self._save_processing_task_to_db(file_info)
+            
+            self.logger.info(f"✅ Processamento concluído: {file_info['file_name']} - {total_records} registros, {len(tables_created)} tabelas")
+            return True
+            
+        except Exception as e:
+            file_info['status'] = ProcessingStatus.FAILED.value
+            file_info['error_message'] = str(e)
+            file_info['end_time'] = datetime.now()
+            file_info['processing_time'] = time.time() - start_time
+            
+            self.logger.error(f"❌ Erro no processamento de {file_info['file_name']}: {e}")
+            return False
+    
+    def _extract_zip_file(self, zip_path: str) -> List[str]:
+        """
+        Extrai arquivo ZIP
+        
+        Args:
+            zip_path: Caminho para o arquivo ZIP
+            
+        Returns:
+            Lista de arquivos extraídos
+        """
+        try:
+            extracted_files = []
+            
+            with zipfile.ZipFile(zip_path, 'r') as zip_file:
+                # Verificar integridade
+                if zip_file.testzip() is not None:
+                    raise Exception("Arquivo ZIP corrompido")
                 
-                else:
-                    logger.warning(f"⚠️ Formato não suportado: {file_path.suffix}")
-                    total_registros = 0
+                # Extrair para diretório temporário
+                extract_dir = self.temp_dir / f"extract_{int(time.time())}"
+                extract_dir.mkdir(parents=True, exist_ok=True)
                 
-                # Atualizar controle de processamento
-                cursor = conn.cursor()
-                cursor.execute('''
-                    INSERT OR REPLACE INTO processamento_controle 
-                    (arquivo, categoria, subcategoria, status, registros_processados, 
-                     checksum, tamanho_bytes, ultimo_processamento, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ''', (
-                    file_path.name,
-                    categoria,
-                    subcategoria,
-                    'success',
-                    total_registros,
-                    checksum,
-                    len(content),
-                    datetime.now(),
-                    datetime.now()
-                ))
+                zip_file.extractall(extract_dir)
                 
-                # Inserir no histórico
-                cursor.execute('''
-                    INSERT INTO processamento_historico 
-                    (arquivo, status, registros_processados, tempo_processamento, checksum)
-                    VALUES (?, ?, ?, ?, ?)
-                ''', (
-                    file_path.name,
-                    'success',
-                    total_registros,
-                    time.time() - start_time,
-                    checksum
-                ))
+                # Listar arquivos extraídos
+                for file_path in extract_dir.rglob("*"):
+                    if file_path.is_file():
+                        extracted_files.append(str(file_path))
+            
+            return extracted_files
+            
+        except Exception as e:
+            self.logger.error(f"Erro ao extrair ZIP {zip_path}: {e}")
+            return []
+    
+    def _determine_file_type(self, file_path: str) -> str:
+        """Determina tipo do arquivo baseado na extensão e conteúdo"""
+        file_path_lower = file_path.lower()
+        
+        if file_path_lower.endswith('.csv'):
+            return 'csv'
+        elif file_path_lower.endswith('.txt'):
+            return 'txt'
+        elif file_path_lower.endswith('.dat'):
+            return 'dat'
+        else:
+            return 'unknown'
+    
+    def _read_data_file(self, file_path: str, file_type: str) -> Optional[pd.DataFrame]:
+        """
+        Lê arquivo de dados
+        
+        Args:
+            file_path: Caminho para o arquivo
+            file_type: Tipo do arquivo
+            
+        Returns:
+            DataFrame com os dados ou None
+        """
+        try:
+            if file_type == 'csv':
+                # Tentar diferentes encodings
+                encodings = ['utf-8', 'latin1', 'iso-8859-1', 'cp1252']
                 
-                conn.commit()
+                for encoding in encodings:
+                    try:
+                        df = pd.read_csv(file_path, encoding=encoding, low_memory=False)
+                        self.logger.info(f"Arquivo {file_path} lido com encoding {encoding}")
+                        return df
+                    except UnicodeDecodeError:
+                        continue
+                    except Exception as e:
+                        self.logger.warning(f"Erro ao ler com encoding {encoding}: {e}")
+                        continue
                 
-                return {
-                    'success': True,
-                    'registros': total_registros,
-                    'categoria': categoria,
-                    'subcategoria': subcategoria,
-                    'tempo': time.time() - start_time
-                }
+                self.logger.error(f"Falha ao ler arquivo {file_path} com todos os encodings")
+                return None
                 
-            finally:
-                conn.close()
+            elif file_type == 'txt':
+                # Arquivo de texto - tentar como CSV
+                return pd.read_csv(file_path, sep='\t', low_memory=False)
+                
+            elif file_type == 'dat':
+                # Arquivo de dados - tentar como CSV com separador fixo
+                return pd.read_csv(file_path, sep='|', low_memory=False)
+                
+            else:
+                self.logger.warning(f"Tipo de arquivo não suportado: {file_type}")
+                return None
                 
         except Exception as e:
-            logger.error(f"❌ Erro ao processar {file_path.name}: {e}")
-            
-            # Registrar erro no banco
-            try:
-                conn = sqlite3.connect(self.db_path)
-                cursor = conn.cursor()
-                
-                cursor.execute('''
-                    INSERT OR REPLACE INTO processamento_controle 
-                    (arquivo, categoria, subcategoria, status, erro, ultimo_processamento, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                ''', (
-                    file_path.name,
-                    'desconhecido',
-                    'desconhecido',
-                    'error',
-                    str(e),
-                    datetime.now(),
-                    datetime.now()
-                ))
-                
-                conn.commit()
-                conn.close()
-                
-            except Exception as db_error:
-                logger.error(f"❌ Erro ao registrar erro no banco: {db_error}")
-            
-            return {
-                'success': False,
-                'error': str(e),
-                'registros': 0
-            }
+            self.logger.error(f"Erro ao ler arquivo {file_path}: {e}")
+            return None
     
-    def process_all_files(self) -> Dict[str, Any]:
-        """Processa todos os arquivos baixados"""
-        logger.info("🔧 INICIANDO PROCESSAMENTO DE TODOS OS ARQUIVOS")
+    def _process_dataframe(self, df: pd.DataFrame, file_type: str, category: str) -> pd.DataFrame:
+        """
+        Processa DataFrame para padronização
         
-        # Listar todos os arquivos
-        all_files = []
-        for category_dir in self.data_dir.iterdir():
-            if category_dir.is_dir():
-                for file_path in category_dir.rglob('*'):
-                    if file_path.is_file() and file_path.suffix.lower() in ['.zip', '.csv']:
-                        all_files.append(file_path)
-        
-        logger.info(f"📁 Encontrados {len(all_files)} arquivos para processar")
-        
-        # Processar arquivos
-        for i, file_path in enumerate(all_files):
-            logger.info(f"📊 Processando {i+1}/{len(all_files)}: {file_path.name}")
+        Args:
+            df: DataFrame original
+            file_type: Tipo do arquivo
+            category: Categoria dos dados
             
-            result = self._process_file(file_path)
+        Returns:
+            DataFrame processado
+        """
+        try:
+            # Fazer cópia para não modificar original
+            processed_df = df.copy()
             
-            if result['success']:
-                self.stats['processed_files'] += 1
-                self.stats['total_records'] += result['registros']
-                logger.info(f"✅ {file_path.name}: {result['registros']:,} registros em {result['tempo']:.2f}s")
-            else:
-                self.stats['failed_files'] += 1
-                logger.error(f"❌ {file_path.name}: {result['error']}")
+            # Limpar nomes das colunas
+            processed_df.columns = processed_df.columns.str.strip().str.lower().str.replace(' ', '_')
             
-            # Progresso
-            progress = (i + 1) / len(all_files) * 100
-            logger.info(f"📊 Progresso: {progress:.1f}% ({i+1}/{len(all_files)})")
+            # Remover colunas vazias
+            processed_df = processed_df.dropna(how='all', axis=1)
+            
+            # Remover linhas completamente vazias
+            processed_df = processed_df.dropna(how='all', axis=0)
+            
+            # Converter tipos de dados
+            processed_df = self._convert_data_types(processed_df, category)
+            
+            # Adicionar metadados
+            processed_df['_processed_at'] = datetime.now()
+            processed_df['_source_file'] = file_type
+            processed_df['_category'] = category
+            
+            return processed_df
+            
+        except Exception as e:
+            self.logger.error(f"Erro ao processar DataFrame: {e}")
+            return df
+    
+    def _convert_data_types(self, df: pd.DataFrame, category: str) -> pd.DataFrame:
+        """
+        Converte tipos de dados baseado na categoria
         
-        # Estatísticas finais
-        end_time = datetime.now()
-        duration = (end_time - self.stats['start_time']).total_seconds()
+        Args:
+            df: DataFrame
+            category: Categoria dos dados
+            
+        Returns:
+            DataFrame com tipos convertidos
+        """
+        try:
+            for col in df.columns:
+                if col.startswith('_'):
+                    continue
+                
+                # Tentar converter datas
+                if any(date_word in col.lower() for date_word in ['data', 'date', 'dt']):
+                    df[col] = pd.to_datetime(df[col], errors='coerce')
+                
+                # Tentar converter números
+                elif any(num_word in col.lower() for num_word in ['valor', 'montante', 'quantidade', 'qtd']):
+                    df[col] = pd.to_numeric(df[col], errors='coerce')
+                
+                # Tentar converter CNPJ
+                elif 'cnpj' in col.lower():
+                    df[col] = df[col].astype(str).str.replace(r'[^\d]', '', regex=True)
+                
+                # Converter para string se não for possível converter
+                else:
+                    df[col] = df[col].astype(str)
+            
+            return df
+            
+        except Exception as e:
+            self.logger.error(f"Erro ao converter tipos de dados: {e}")
+            return df
+    
+    def _generate_table_name(self, filename: str, file_type: str) -> str:
+        """Gera nome da tabela baseado no arquivo"""
+        # Remover extensão
+        base_name = filename.replace('.zip', '').replace('.ZIP', '')
         
-        final_stats = {
-            'total_files': len(all_files),
-            'processed_files': self.stats['processed_files'],
-            'failed_files': self.stats['failed_files'],
-            'success_rate': (self.stats['processed_files'] / max(len(all_files), 1)) * 100,
-            'total_records': self.stats['total_records'],
-            'duration_seconds': duration,
-            'duration_hours': duration / 3600,
-            'start_time': self.stats['start_time'].isoformat(),
-            'end_time': end_time.isoformat()
-        }
+        # Limpar nome
+        table_name = base_name.lower().replace(' ', '_').replace('-', '_')
         
-        logger.info("🎉 PROCESSAMENTO FINALIZADO!")
-        logger.info(f"📊 Estatísticas finais: {final_stats}")
+        # Adicionar prefixo baseado no tipo
+        if 'cadastro' in table_name or 'inf_estatu' in table_name:
+            table_name = f"cadastro_{table_name}"
+        elif 'informe_diario' in table_name or 'inf_diario' in table_name:
+            table_name = f"informe_diario_{table_name}"
+        elif 'demonstracao' in table_name or 'inf_anual' in table_name:
+            table_name = f"demonstracao_{table_name}"
+        elif 'perfil_mensal' in table_name:
+            table_name = f"perfil_mensal_{table_name}"
         
-        return final_stats
+        # Garantir que nome seja válido para SQL
+        table_name = ''.join(c for c in table_name if c.isalnum() or c == '_')
+        
+        return table_name
+    
+    def _save_to_database(self, df: pd.DataFrame, table_name: str, category: str) -> bool:
+        """
+        Salva DataFrame no banco de dados
+        
+        Args:
+            df: DataFrame
+            table_name: Nome da tabela
+            category: Categoria dos dados
+            
+        Returns:
+            True se sucesso, False caso contrário
+        """
+        try:
+            # Obter configurações da tabela
+            table_config = self._get_table_config(category, table_name)
+            
+            # Criar tabela se não existir
+            if not self._table_exists(table_name):
+                if not self.crud.create_table_from_dataframe(
+                    table_name, df, 
+                    primary_key=table_config.get('primary_key'),
+                    indexes=table_config.get('indexes', [])
+                ):
+                    return False
+            
+            # Inserir dados
+            if not self.crud.insert_dataframe(table_name, df, if_exists='append'):
+                return False
+            
+            return True
+            
+        except Exception as e:
+            self.logger.error(f"Erro ao salvar no banco: {e}")
+            return False
+    
+    def _get_table_config(self, category: str, table_name: str) -> Dict[str, Any]:
+        """Obtém configuração da tabela"""
+        try:
+            # Buscar na configuração
+            for table_config in self.config['sql_tables'].get(category, []):
+                if table_config['name'] in table_name:
+                    return table_config
+            
+            # Configuração padrão
+            return {
+                'primary_key': 'id',
+                'indexes': []
+            }
+            
+        except Exception as e:
+            self.logger.error(f"Erro ao obter configuração da tabela: {e}")
+            return {'primary_key': 'id', 'indexes': []}
+    
+    def _table_exists(self, table_name: str) -> bool:
+        """Verifica se tabela existe"""
+        try:
+            tables = self.crud.get_all_tables()
+            return table_name in tables
+        except Exception as e:
+            self.logger.error(f"Erro ao verificar existência da tabela: {e}")
+            return False
+    
+    def _save_processing_task_to_db(self, task_info: Dict[str, Any]):
+        """Salva tarefa de processamento no banco"""
+        try:
+            insert_sql = """
+            INSERT OR REPLACE INTO processing_control 
+            (file_path, file_name, category, description, status, 
+             start_time, end_time, error_message, records_processed, 
+             tables_created, processing_time, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            """
+            
+            params = (
+                task_info['file_path'], task_info['file_name'], task_info['category'],
+                task_info['description'], task_info['status'],
+                task_info['start_time'].isoformat() if task_info['start_time'] else None,
+                task_info['end_time'].isoformat() if task_info['end_time'] else None,
+                task_info['error_message'], task_info['records_processed'],
+                json.dumps(task_info['tables_created']), task_info['processing_time']
+            )
+            
+            self.crud.execute_query(insert_sql, params, return_df=False)
+            
+        except Exception as e:
+            self.logger.error(f"Erro ao salvar tarefa de processamento no banco: {e}")
+    
+    def _save_processing_stats(self):
+        """Salva estatísticas do processamento"""
+        try:
+            insert_sql = """
+            INSERT INTO processing_stats 
+            (session_id, total_files, processed_files, failed_files, 
+             total_records_processed, tables_created, start_time, end_time)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """
+            
+            session_id = f"processing_session_{int(time.time())}"
+            params = (
+                session_id, self.stats['total_files'], 
+                self.stats['processed_files'], self.stats['failed_files'],
+                self.stats['total_records_processed'], self.stats['tables_created'],
+                self.stats['start_time'].isoformat() if self.stats['start_time'] else None,
+                self.stats['end_time'].isoformat() if self.stats['end_time'] else None
+            )
+            
+            self.crud.execute_query(insert_sql, params, return_df=False)
+            
+        except Exception as e:
+            self.logger.error(f"Erro ao salvar estatísticas: {e}")
+    
+    def _generate_processing_report(self):
+        """Gera relatório final do processamento"""
+        try:
+            report = {
+                'timestamp': datetime.now().isoformat(),
+                'session_stats': self.stats,
+                'completed_files': [
+                    {
+                        'file_name': task['file_name'],
+                        'category': task['category'],
+                        'records_processed': task['records_processed'],
+                        'tables_created': task['tables_created'],
+                        'processing_time': task['processing_time']
+                    }
+                    for task in self.completed_tasks
+                ],
+                'failed_files': [
+                    {
+                        'file_name': task['file_name'],
+                        'category': task['category'],
+                        'error': task['error_message']
+                    }
+                    for task in self.failed_tasks
+                ]
+            }
+            
+            # Salvar relatório
+            report_path = self.data_dir / f"processing_report_{int(time.time())}.json"
+            with open(report_path, 'w', encoding='utf-8') as f:
+                json.dump(report, f, indent=2, ensure_ascii=False)
+            
+            self.logger.info(f"Relatório salvo em: {report_path}")
+            
+        except Exception as e:
+            self.logger.error(f"Erro ao gerar relatório: {e}")
     
     def get_processing_status(self) -> Dict[str, Any]:
-        """Retorna status do processamento"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
+        """Retorna status atual do processamento"""
+        return {
+            'total_files': self.stats['total_files'],
+            'processed_files': self.stats['processed_files'],
+            'failed_files': self.stats['failed_files'],
+            'in_progress': len([t for t in self.completed_tasks + self.failed_tasks if t['status'] == ProcessingStatus.PROCESSING.value]),
+            'total_records_processed': self.stats['total_records_processed'],
+            'tables_created': self.stats['tables_created'],
+            'start_time': self.stats['start_time'].isoformat() if self.stats['start_time'] else None,
+            'end_time': self.stats['end_time'].isoformat() if self.stats['end_time'] else None
+        }
+    
+    def get_database_info(self) -> Dict[str, Any]:
+        """Retorna informações sobre o banco de dados"""
         try:
-            # Estatísticas por categoria
-            cursor.execute('''
-                SELECT categoria, COUNT(*) as total, 
-                       SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) as success,
-                       SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) as error,
-                       SUM(registros_processados) as total_registros
-                FROM processamento_controle 
-                GROUP BY categoria
-            ''')
+            tables = self.crud.get_all_tables()
             
-            category_stats = {}
-            for row in cursor.fetchall():
-                category_stats[row[0]] = {
-                    'total': row[1],
-                    'success': row[2],
-                    'error': row[3],
-                    'success_rate': (row[2] / max(row[1], 1)) * 100,
-                    'total_registros': row[4] or 0
-                }
+            table_info = {}
+            total_records = 0
             
-            # Estatísticas gerais
-            cursor.execute('SELECT COUNT(*) FROM processamento_controle')
-            total_files = cursor.fetchone()[0]
+            for table in tables:
+                info = self.crud.get_table_info(table)
+                if info:
+                    table_info[table] = info
+                    total_records += info.get('row_count', 0)
             
-            cursor.execute('SELECT COUNT(*) FROM processamento_controle WHERE status = "success"')
-            successful_files = cursor.fetchone()[0]
-            
-            cursor.execute('SELECT COUNT(*) FROM processamento_controle WHERE status = "error"')
-            failed_files = cursor.fetchone()[0]
-            
-            # Total de registros processados
-            cursor.execute('SELECT SUM(registros_processados) FROM processamento_controle WHERE status = "success"')
-            total_records = cursor.fetchone()[0] or 0
-            
-            status = {
-                'total_files': total_files,
-                'successful_files': successful_files,
-                'failed_files': failed_files,
-                'success_rate': (successful_files / max(total_files, 1)) * 100,
+            return {
+                'total_tables': len(tables),
                 'total_records': total_records,
-                'category_stats': category_stats,
-                'last_update': datetime.now().isoformat()
+                'tables': table_info,
+                'database_size_mb': os.path.getsize(self.db_path) / (1024 * 1024) if os.path.exists(self.db_path) else 0
             }
             
-            return status
-            
-        finally:
-            conn.close()
-
-if __name__ == "__main__":
-    # Exemplo de uso
-    processor = CVMDataProcessor()
+        except Exception as e:
+            self.logger.error(f"Erro ao obter informações do banco: {e}")
+            return {}
     
-    # Processar todos os arquivos
-    stats = processor.process_all_files()
-    
-    # Mostrar status
-    status = processor.get_processing_status()
-    print(f"Status: {status}")
+    def __del__(self):
+        """Destrutor para limpeza"""
+        try:
+            if hasattr(self, 'executor'):
+                self.executor.shutdown(wait=True)
+            if hasattr(self, 'crud'):
+                self.crud.close_all_connections()
+        except:
+            pass
 

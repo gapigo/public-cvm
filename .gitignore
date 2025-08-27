@@ -6,3 +6,9 @@
 *.pkl
 *.db
 *.log
+*.db-shm
+*.db-wal
+*.pyc
+*.zip
+a.ipynb
+

@@ -1,53 +1,24 @@
-# 🚀 CVM Ultra Robusto - Sistema Completo
+# 🚀 CVM Ultra Robusto - Sistema Completo de Download e Processamento
 
-## 📋 Descrição
+Sistema ultra robusto para download e processamento de **TODAS** as bases da CVM (Comissão de Valores Mobiliários) com interface CLI inteligente e biblioteca CRUD completa.
 
-Sistema ultra robusto para download, processamento e armazenamento de **TODAS** as bases de dados disponíveis na CVM (Comissão de Valores Mobiliários). Este sistema raspa absolutamente tudo que a CVM disponibiliza e organiza em um banco SQLite otimizado.
+## ✨ Características Principais
 
-## 🎯 O que o Sistema Faz
+- **🔄 Download Automático**: Download automático de todas as bases da CVM
+- **⚡ Processamento Robusto**: Processamento paralelo com validação automática
+- **🗄️ SQLite Integrado**: Banco de dados SQLite com otimizações
+- **📊 DataFrame Automático**: Conversão automática de SQL para DataFrames
+- **🛡️ Ultra Robusto**: Sistema de retry, validação e tratamento de erros
+- **📈 Monitoramento**: Estatísticas de performance e relatórios detalhados
+- **🎯 CLI Inteligente**: Interface de linha de comando intuitiva
+- **🧵 Processamento Paralelo**: Downloads e processamento simultâneos
 
-### 📊 Bases Cobertas
-
-- **Fundos de Investimento (FI)**
-
-  - Cadastro completo (RCVM175 + histórico)
-  - Informes diários desde 2020
-  - Carteiras detalhadas (CDA) desde 2023
-  - Classes e subclasses de cotas
-
-- **Fundos Imobiliários (FII)**
-
-  - Cadastro completo
-  - Informes diários
-  - Carteiras detalhadas
-
-- **Fundos de Previdência (FP)**
-
-  - Cadastro completo
-  - Informes diários
-
-- **FACFIF/FACFII**
-  - Fundos de aplicação em cotas
-  - Cadastros e informes
-
-### 🔧 Funcionalidades
-
-- ✅ Download paralelo e otimizado
-- ✅ Sistema de retry inteligente com backoff exponencial
-- ✅ Processamento robusto com múltiplos encodings
-- ✅ Banco SQLite otimizado com todas as tabelas
-- ✅ Monitoramento em tempo real
-- ✅ Backup automático
-- ✅ Logs estruturados e detalhados
-- ✅ Controle de versões e integridade
-- ✅ Filtragem inteligente de arquivos já baixados
-
-## 🚀 Instalação
+## 🚀 Instalação Rápida
 
 ### 1. Clone o repositório
 
 ```bash
-git clone <url-do-repositorio>
+git clone https://github.com/seu-usuario/cvm-ultra-robusto.git
 cd cvm-ultra-robusto
 ```
 
@@ -57,298 +28,316 @@ cd cvm-ultra-robusto
 pip install -r requirements.txt
 ```
 
-### 3. Verifique a estrutura
+### 3. Execute o sistema
+
+```bash
+python CVM_Ultra_Robusto_Executar.py
+```
+
+## 📋 Pré-requisitos
+
+- Python 3.8+
+- 10GB+ de espaço em disco
+- Conexão estável com internet
+- Dependências listadas em `requirements.txt`
+
+## 🎯 Uso Rápido
+
+### Execução Automática (Recomendado para primeira vez)
+
+```bash
+python CVM_Ultra_Robusto_Executar.py --auto
+```
+
+### Apenas Download
+
+```bash
+python CVM_Ultra_Robusto_Executar.py --download-only
+```
+
+### Apenas Processamento
+
+```bash
+python CVM_Ultra_Robusto_Executar.py --process-only
+```
+
+### Query SQL Específica
+
+```bash
+python CVM_Ultra_Robusto_Executar.py --query "SELECT COUNT(*) FROM fi_cadastro"
+```
+
+## 🔧 Configuração
+
+O sistema usa o arquivo `config/cvm_config.yaml` para configurações. Principais opções:
+
+```yaml
+# Configurações do banco de dados
+database:
+  path: 'data/cvm_ultra_robusto.db'
+  backup_path: 'data/backups/'
+  max_backup_files: 10
+
+# Configurações de download
+download:
+  timeout: 300
+  max_retries: 5
+  parallel_downloads: 3
+
+# Configurações de processamento
+processing:
+  batch_size: 10000
+  max_workers: 4
+```
+
+## 📚 Biblioteca CRUD - Uso Avançado
+
+### Uso Básico
+
+```python
+from src.utils.cvm_crud_utils import CVMCRUDUtils
+
+# Usar como context manager (recomendado)
+with CVMCRUDUtils("data/cvm_ultra_robusto.db") as crud:
+    # Executar query e retornar DataFrame
+    df = crud.query_to_dataframe("SELECT * FROM fi_cadastro LIMIT 10")
+    print(df)
+```
+
+### Funções Rápidas
+
+```python
+from src.utils.cvm_crud_utils import quick_query, quick_insert
+
+# Query rápida
+df = quick_query("data/cvm_ultra_robusto.db", "SELECT COUNT(*) FROM fi_cadastro")
+
+# Inserir DataFrame
+success = quick_insert("data/cvm_ultra_robusto.db", "nova_tabela", df)
+```
+
+### Operações Avançadas
+
+```python
+with CVMCRUDUtils("data/cvm_ultra_robusto.db") as crud:
+    # Criar tabela a partir de DataFrame
+    crud.create_table_from_dataframe("nova_tabela", df, primary_key="id")
+
+    # Backup de tabela
+    crud.backup_table("fi_cadastro", "backup.csv")
+
+    # Estatísticas de performance
+    stats = crud.get_performance_stats()
+
+    # Informações da tabela
+    info = crud.get_table_info("fi_cadastro")
+```
+
+## 🗂️ Estrutura do Projeto
 
 ```
 cvm-ultra-robusto/
-├── src/
-│   ├── core/
-│   │   ├── cvm_ultra_downloader.py    # Sistema de download
-│   │   └── cvm_data_processor.py      # Processador de dados
-│   ├── utils/                          # Utilitários
-│   └── monitoring/                     # Sistema de monitoramento
+├── CVM_Ultra_Robusto_Executar.py  # 🚀 Arquivo principal executável
 ├── config/
-│   └── cvm_endpoints.yaml             # Configuração completa
-├── logs/                               # Logs do sistema
-├── data/                               # Arquivos baixados
-├── backups/                            # Backups do banco
-├── main.py                             # Script principal
-├── CVM_Ultra_Robusto.ipynb            # Notebook principal
-└── requirements.txt                    # Dependências
+│   └── cvm_config.yaml            # ⚙️  Configurações do sistema
+├── src/
+│   ├── core/                      # 🔧 Módulos principais
+│   │   ├── cvm_ultra_downloader.py
+│   │   └── cvm_data_processor.py
+│   └── utils/                     # 🛠️  Utilitários
+│       └── cvm_crud_utils.py      # 📊 Biblioteca CRUD
+├── data/                          # 💾 Banco de dados e arquivos
+├── logs/                          # 📝 Logs do sistema
+├── examples/                      # 📚 Exemplos de uso
+│   └── crud_examples.py
+└── requirements.txt               # 📦 Dependências
 ```
 
-## 🎮 Como Usar
+## 📊 Bases Disponíveis
 
-### Opção 1: Notebook (Recomendado)
+O sistema baixa e processa automaticamente:
 
-```python
-# Abra o notebook CVM_Ultra_Robusto.ipynb
-# Execute as células sequencialmente
+- **Fundos de Investimento (FI)**
+
+  - Cadastro
+  - Informes Diários
+  - Demonstrações Anuais
+  - Perfil Mensal
+
+- **Fundos Imobiliários (FII)**
+
+  - Cadastro
+  - Informes Diários
+  - Demonstrações Anuais
+
+- **Fundos de Previdência (FP)**
+
+  - Cadastro
+  - Informes Diários
+
+- **Administradores**
+  - Cadastro
+  - Informes Diários
+
+## 🎮 Interface CLI
+
+### Menu Principal
+
+```
+🎯 MENU PRINCIPAL - CVM ULTRA ROBUSTO
+════════════════════════════════════════════════════════════════
+
+1. 📊 Status do Sistema
+2. 🚀 Download Completo (TODAS as bases)
+3. 🔄 Processamento Completo
+4. 💾 Backup e Limpeza
+5. 📈 Análise Rápida dos Dados
+6. 🛠️  Verificar Espaço em Disco
+7. 🔍 Consultas SQL Personalizadas
+8. 📋 Relatórios e Estatísticas
+9. ⚙️  Configurações do Sistema
+0. ❌ Sair
 ```
 
-### Opção 2: Linha de Comando
+### Consultas SQL Personalizadas
 
-```bash
-# Download completo
-python main.py --download
-
-# Processamento completo
-python main.py --process
-
-# Download + processamento
-python main.py --all
-
-# Ver status
-python main.py --status
-
-# Criar backup
-python main.py --backup
-
-# Limpeza
-python main.py --cleanup
-```
-
-### Opção 3: Python Direto
-
-```python
-from src.core.cvm_ultra_downloader import CVMUltraDownloader
-from src.core.cvm_data_processor import CVMDataProcessor
-
-# Download
-downloader = CVMUltraDownloader()
-stats = downloader.download_all()
-
-# Processamento
-processor = CVMDataProcessor()
-stats = processor.process_all_files()
-```
-
-## 📊 Estrutura do Banco de Dados
-
-### Tabelas Principais
-
-- `fi_cadastro` - Cadastro de fundos de investimento
-- `fi_informes_diarios` - Informes diários FI
-- `fi_cda_bloco_*` - Carteiras detalhadas por bloco
-- `fii_cadastro` - Cadastro de fundos imobiliários
-- `fii_informes_diarios` - Informes diários FII
-- `fp_cadastro` - Cadastro de fundos de previdência
-- `facfif_cadastro` - Cadastro FACFIF
-- `facfii_cadastro` - Cadastro FACFII
-
-### Tabelas de Controle
-
-- `download_control` - Controle de downloads
-- `download_history` - Histórico de downloads
-- `processamento_controle` - Controle de processamento
-- `processamento_historico` - Histórico de processamento
-
-## ⚠️ Importante
-
-### ⏰ Tempo de Execução
-
-- **Download completo**: 4-24 horas (dependendo da conexão)
-- **Processamento**: 1-4 horas (dependendo do hardware)
-- **Total estimado**: 5-28 horas para primeira execução
-
-### 💾 Espaço em Disco
-
-- **Arquivos baixados**: 2-5 GB
-- **Banco SQLite**: 10-50 GB (dependendo do histórico)
-- **Backups**: 10-50 GB por backup
-- **Total recomendado**: 100+ GB livre
-
-### 🔌 Requisitos
-
-- Python 3.8+
-- Conexão estável com internet
-- Mínimo 8GB RAM
-- SSD recomendado para performance
-
-## 📈 Monitoramento
-
-### Logs
-
-- `logs/cvm_ultra_robusto.log` - Log principal
-- `logs/cvm_ultra_robusto_main.log` - Log do script principal
-
-### Métricas
-
-- Taxa de sucesso de download
-- Tempo de processamento
-- Registros processados
-- Erros e falhas
-- Uso de recursos
-
-## 🛠️ Configuração
-
-### Arquivo de Configuração
-
-```yaml
-# config/cvm_endpoints.yaml
-cvm_base_urls:
-  fundos_investimento: 'https://dados.cvm.gov.br/dados/FI'
-  fundos_imobiliarios: 'https://dados.cvm.gov.br/dados/FII'
-  # ... mais configurações
-
-download_config:
-  max_retries: 5
-  timeout: 300
-  max_concurrent_downloads: 3
-```
-
-### Personalizações
-
-- Ajuste o número de workers paralelos
-- Configure timeouts e retries
-- Modifique delays entre requests
-- Adicione novos endpoints
-
-## 🔍 Análise dos Dados
-
-### Consultas SQL Exemplo
+O sistema inclui interface interativa para executar queries SQL:
 
 ```sql
--- Fundos ativos
-SELECT COUNT(*) FROM fi_cadastro WHERE sit = 'EM FUNCIONAMENTO NORMAL';
-
--- Patrimônio total por data
-SELECT dt_comptc, SUM(vl_patrim_liq) as patrimonio_total
-FROM fi_informes_diarios
-WHERE dt_comptc >= '2024-01-01'
-GROUP BY dt_comptc
-ORDER BY dt_comptc;
-
--- Top 10 fundos por patrimônio
-SELECT cnpj_fundo, vl_patrim_liq
-FROM fi_informes_diarios
-WHERE dt_comptc = (SELECT MAX(dt_comptc) FROM fi_informes_diarios)
-ORDER BY vl_patrim_liq DESC
-LIMIT 10;
+-- Exemplos de consultas úteis
+SELECT COUNT(*) FROM fi_cadastro;
+SELECT * FROM fii_informes_diarios LIMIT 10;
+SELECT cnpj_fundo, nome_fundo FROM fi_cadastro WHERE valor_patrimonio > 1000000;
 ```
 
-### Visualizações
+## 📈 Monitoramento e Relatórios
 
-- Gráficos de evolução temporal
-- Distribuição por categoria
-- Análise de performance
-- Relatórios automáticos
+### Estatísticas de Performance
 
-## 🚨 Troubleshooting
+- Queries executadas
+- Tempo médio de execução
+- Taxa de cache hit
+- Conexões ativas
 
-### Problemas Comuns
+### Relatórios Automáticos
 
-#### 1. Erro de Importação
+- Relatório de download
+- Relatório de processamento
+- Relatório do sistema
+- Estatísticas de performance
+
+## 🛡️ Recursos de Robustez
+
+- **🔄 Retry Automático**: Tentativas automáticas em caso de falha
+- **✅ Validação**: Verificação de integridade dos arquivos
+- **📊 Cache Inteligente**: Cache de queries frequentes
+- **🧵 Pool de Conexões**: Gerenciamento eficiente de conexões
+- **💾 Backup Automático**: Backups automáticos do banco
+- **🧹 Limpeza**: Limpeza automática de arquivos temporários
+- **📝 Logging**: Sistema de logging completo e configurável
+
+## 🚨 Tratamento de Erros
+
+O sistema trata automaticamente:
+
+- Falhas de conexão
+- Arquivos corrompidos
+- Timeouts de rede
+- Erros de processamento
+- Falhas de banco de dados
+
+## 📊 Exemplos de Uso
+
+### Análise de Fundos
+
+```python
+# Consultar fundos com maior patrimônio
+df = crud.query_to_dataframe("""
+    SELECT
+        cnpj_fundo,
+        nome_fundo,
+        valor_patrimonio,
+        data_atualizacao
+    FROM fi_cadastro
+    WHERE valor_patrimonio > 1000000
+    ORDER BY valor_patrimonio DESC
+    LIMIT 20
+""")
+```
+
+### Análise Temporal
+
+```python
+# Evolução do patrimônio de um fundo
+df = crud.query_to_dataframe("""
+    SELECT
+        data_informe,
+        valor_patrimonio,
+        numero_cotistas
+    FROM fi_informes_diarios
+    WHERE cnpj_fundo = '12345678000101'
+    ORDER BY data_informe
+""")
+```
+
+## 🔍 Troubleshooting
+
+### Problema: "Módulo não encontrado"
 
 ```bash
 # Verifique se está no diretório correto
 cd cvm-ultra-robusto
 
-# Adicione src ao PYTHONPATH
-export PYTHONPATH="${PYTHONPATH}:$(pwd)/src"
+# Instale as dependências
+pip install -r requirements.txt
 ```
 
-#### 2. Erro de Conexão
+### Problema: "Erro de permissão"
 
 ```bash
-# Verifique sua conexão com a internet
-# A CVM pode ter limitações de rate
-
-# Ajuste delays na configuração
-download_config:
-  delay_between_requests: 2.0
-  delay_on_error: 10.0
+# No Windows, execute como administrador
+# No Linux/Mac, use sudo se necessário
+sudo python CVM_Ultra_Robusto_Executar.py
 ```
 
-#### 3. Erro de Memória
+### Problema: "Espaço insuficiente"
 
 ```bash
-# Reduza workers paralelos
-download_config:
-  max_concurrent_downloads: 1
-  max_concurrent_processors: 1
-```
-
-#### 4. Banco Corrompido
-
-```bash
-# Restaure do backup mais recente
-cp backups/cvm_backup_*.db cvm_completo_ultra_robusto.db
-
-# Ou recrie o banco
-rm cvm_completo_ultra_robusto.db
-python main.py --all
+# Verifique espaço em disco
+python CVM_Ultra_Robusto_Executar.py
+# Opção 6: Verificar Espaço em Disco
 ```
 
 ## 📚 Documentação Adicional
 
-### Arquivos Importantes
-
-- `PRD_CVM_Ultra_Robusto.md` - Documento de requisitos
-- `config/cvm_endpoints.yaml` - Configuração completa
-- `src/core/` - Código fonte principal
-
-### Logs e Debug
-
-- Verifique logs em tempo real
-- Use `--status` para diagnóstico
-- Monitore uso de recursos
+- **Exemplos Completos**: `examples/crud_examples.py`
+- **Configuração**: `config/cvm_config.yaml`
+- **Logs**: `logs/cvm_ultra_robusto.log`
 
 ## 🤝 Contribuição
 
-### Como Contribuir
-
 1. Fork o projeto
-2. Crie uma branch para sua feature
-3. Commit suas mudanças
-4. Push para a branch
+2. Crie uma branch para sua feature (`git checkout -b feature/AmazingFeature`)
+3. Commit suas mudanças (`git commit -m 'Add some AmazingFeature'`)
+4. Push para a branch (`git push origin feature/AmazingFeature`)
 5. Abra um Pull Request
-
-### Padrões de Código
-
-- Python PEP 8
-- Docstrings em todas as funções
-- Logs estruturados
-- Tratamento de erros robusto
 
 ## 📄 Licença
 
-Este projeto está sob a licença MIT. Veja o arquivo LICENSE para detalhes.
+Este projeto está sob a licença MIT. Veja o arquivo `LICENSE` para mais detalhes.
 
-## 🙏 Agradecimentos
+## 🆘 Suporte
+
+- **Issues**: [GitHub Issues](https://github.com/seu-usuario/cvm-ultra-robusto/issues)
+- **Documentação**: [Wiki do Projeto](https://github.com/seu-usuario/cvm-ultra-robusto/wiki)
+- **Email**: seu-email@exemplo.com
+
+## 🎉 Agradecimentos
 
 - CVM pela disponibilização dos dados
 - Comunidade Python
 - Contribuidores do projeto
 
-## 📞 Suporte
-
-### Issues
-
-- Use o sistema de issues do GitHub
-- Inclua logs e detalhes do erro
-- Especifique ambiente e versões
-
-### Contato
-
-- GitHub Issues
-- Documentação do projeto
-- Logs detalhados
-
 ---
 
-## 🎉 Status do Projeto
-
-- ✅ **Download Engine** - Completo
-- ✅ **Data Processor** - Completo
-- ✅ **Database Schema** - Completo
-- ✅ **Configuration System** - Completo
-- ✅ **Monitoring** - Completo
-- ✅ **Documentation** - Completo
-- ✅ **Testing** - Em desenvolvimento
-- ✅ **CI/CD** - Planejado
-
-**Versão**: 1.0  
-**Status**: ✅ Pronto para Produção  
-**Última Atualização**: 2025-08-03
-
+**🚀 CVM Ultra Robusto - Transformando dados da CVM em insights valiosos!**
